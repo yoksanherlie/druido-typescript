@@ -20,6 +20,7 @@
     "daytona",
     "ai-agents"
   ],
+  "packageManager": "pnpm@12.21.0",
   "type": "module",
   "sideEffects": false,
   "engines": {

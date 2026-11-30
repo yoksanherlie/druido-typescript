@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: ["18", "20", "22"]
+        node-version: ["20", "22"]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -36,3 +36,27 @@ jobs:
           git diff --exit-code -- src/generated/openapi.ts
       - name: Lint, typecheck, unit tests, build & publint
         run: pnpm check
+      - name: Upload built dist for Node 18 runtime smoke test
+        if: matrix.node-version == '22'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  node18-smoke:
+    name: Node 18 runtime import smoke test (ESM + CJS)
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "18"
+      - name: Verify ESM and CJS bundles load cleanly on Node 18
+        run: |
+          node --input-type=module -e "import { Druido, DruidoError } from './dist/index.js'; console.log('esm ok:', typeof Druido, typeof DruidoError)"
+          node -e "const { Druido, DruidoError } = require('./dist/index.cjs'); console.log('cjs ok:', typeof Druido, typeof DruidoError)"

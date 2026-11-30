@@ -68,6 +68,9 @@ export interface SandboxInit {
   http: HttpClient
 }
 
+const ASYNC_DISPOSE: typeof Symbol.asyncDispose = (Symbol.asyncDispose ??
+  Symbol.for('Symbol.asyncDispose')) as typeof Symbol.asyncDispose
+
 /**
  * Live handle to a Druido sandbox.
  *
@@ -248,7 +251,7 @@ export class Sandbox {
   }
 
   /** Async explicit resource management (`await using sb = await client.sandboxes.create()`). */
-  async [Symbol.asyncDispose](): Promise<void> {
+  async [ASYNC_DISPOSE](): Promise<void> {
     await this.delete({ missingOk: true })
   }
 }
