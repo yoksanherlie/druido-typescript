@@ -1,9 +1,15 @@
 import type {
   ApiErrorBody,
   ApiExecExitEvent,
+  ApiExecMigratedEvent,
   ApiExecOutputEvent,
   ApiExecRequest,
   ApiExecResult,
+  ApiExecRetryEvent,
+  ApiMigrateSandboxRequest,
+  ApiMigrateSandboxResponse,
+  ApiRecoverSandboxRequest,
+  ApiRecoverSandboxResponse,
   ApiSandbox,
   ApiSetTimeoutRequest,
 } from './api.js'
@@ -17,14 +23,28 @@ import {
 } from './errors.js'
 import { SandboxFiles } from './files.js'
 import type { HttpClient } from './http.js'
-import { secondsToExecTimeoutMs, secondsToTimeoutS, toExecResult, toSandboxInfo, validateShell } from './parse.js'
+import {
+  secondsToExecTimeoutMs,
+  secondsToTimeoutS,
+  toExecResult,
+  toMigrateSandboxResult,
+  toRecoverSandboxResult,
+  toSandboxInfo,
+  validateShell,
+  validateStrategy,
+} from './parse.js'
 import { readSSE } from './sse.js'
 import {
   type CommandShell,
   DEFAULT_COMMAND_SHELL,
   DEFAULT_COMMAND_TIMEOUT,
+  type ExecMigratedEvent,
   type ExecResult,
+  type ExecRetryEvent,
+  type MigrateSandboxResult,
+  type RecoverSandboxResult,
   type RoutingInfo,
+  type RoutingStrategy,
   type SandboxInfo,
 } from './types.js'
 
@@ -43,15 +63,43 @@ export interface ExecOptions extends RequestOptions {
   timeout?: number
   /** Optional label for grouping this command in `GET /v1/stats?group_by=label`. */
   label?: string
-  /** Streaming stdout chunk callback. Providing `onStdout` or `onStderr` switches to SSE streaming. */
+  /** Allow rollback to the pre-exec checkpoint and transparent replay if compute dies mid-exec. */
+  idempotent?: boolean
+  /** Streaming stdout chunk callback. Providing any SSE callback switches to SSE streaming. */
   onStdout?: (data: string) => unknown
-  /** Streaming stderr chunk callback. Providing `onStdout` or `onStderr` switches to SSE streaming. */
+  /** Streaming stderr chunk callback. Providing any SSE callback switches to SSE streaming. */
   onStderr?: (data: string) => unknown
+  /** Called when idle-loss failover succeeds before exec starts. */
+  onMigrated?: (event: ExecMigratedEvent) => unknown
+  /** Called before replaying an idempotent exec on replacement compute. */
+  onRetry?: (event: ExecRetryEvent) => unknown
   /**
    * If `true`, throw {@link CommandExitError} when `exitCode !== 0`.
    * Default `false`: returns {@link ExecResult} directly for any exit code.
    */
   check?: boolean
+}
+
+/** Options for `sb.migrate()`. */
+export interface MigrateSandboxOptions extends RequestOptions {
+  providers?: string[]
+  region?: string
+  strategy?: RoutingStrategy
+  /** Exclude the current provider when selecting migration targets (server default `true`). */
+  excludeCurrent?: boolean
+  /** Force migration even if an exec is in flight (server default `false`). */
+  force?: boolean
+}
+
+/** Options for `sb.recover()`. */
+export interface RecoverSandboxOptions extends RequestOptions {
+  providers?: string[]
+  region?: string
+  strategy?: RoutingStrategy
+  /** New sandbox lifetime in **seconds** (rounded up to whole seconds). */
+  timeout?: number
+  /** Named checkpoint to restore on writable mounts during recovery. */
+  restoreCheckpoint?: string
 }
 
 /** Options for `sb.delete()`. */
@@ -64,6 +112,7 @@ export interface SandboxInit {
   id: string
   provider: string
   region?: string
+  computeGeneration?: number
   routing?: RoutingInfo
   http: HttpClient
 }
@@ -79,25 +128,45 @@ const ASYNC_DISPOSE: typeof Symbol.asyncDispose = (Symbol.asyncDispose ??
  */
 export class Sandbox {
   readonly id: string
-  readonly provider: string
-  readonly region?: string
   readonly routing?: RoutingInfo
   readonly files: SandboxFiles
 
+  private _provider: string
+  private _region?: string
+  private _computeGeneration?: number
   private readonly http: HttpClient
 
   /** @internal */
   constructor(init: SandboxInit) {
     this.id = init.id
-    this.provider = init.provider
-    if (init.region) this.region = init.region
+    this._provider = init.provider
+    if (init.region) this._region = init.region
+    if (init.computeGeneration !== undefined) this._computeGeneration = init.computeGeneration
     if (init.routing) this.routing = init.routing
     this.http = init.http
     this.files = new SandboxFiles(init.id, init.http)
   }
 
+  get provider(): string {
+    return this._provider
+  }
+
+  get region(): string | undefined {
+    return this._region
+  }
+
+  get computeGeneration(): number | undefined {
+    return this._computeGeneration
+  }
+
   private endpoint(): string {
     return `/v1/sandboxes/${encodeURIComponent(this.id)}`
+  }
+
+  private syncIncarnation(provider?: string, region?: string, computeGeneration?: number): void {
+    if (provider) this._provider = provider
+    if (region !== undefined) this._region = region || undefined
+    if (computeGeneration !== undefined) this._computeGeneration = computeGeneration
   }
 
   /**
@@ -118,11 +187,12 @@ export class Sandbox {
     if (opts.env && Object.keys(opts.env).length > 0) body.env = { ...opts.env }
     if (opts.cwd !== undefined) body.cwd = opts.cwd
     if (opts.label !== undefined) body.label = opts.label
+    if (opts.idempotent !== undefined) body.idempotent = opts.idempotent
 
     const baseReqS = opts.requestTimeout ?? this.http.config.requestTimeoutS
     const deadlineS = baseReqS === 0 || timeoutS === 0 ? 0 : commandMs / 1000 + baseReqS
 
-    const streaming = Boolean(opts.onStdout || opts.onStderr)
+    const streaming = Boolean(opts.onStdout || opts.onStderr || opts.onMigrated || opts.onRetry)
     const result = streaming
       ? await this.execStreaming(body, deadlineS, opts)
       : toExecResult(
@@ -136,6 +206,7 @@ export class Sandbox {
           }),
         )
 
+    this.syncIncarnation(result.provider, undefined, result.computeGeneration)
     if (opts.check && result.exitCode !== 0) {
       throw new CommandExitError(result)
     }
@@ -179,9 +250,42 @@ export class Sandbox {
             await invokeCallback(opts.onStderr, data)
             break
           }
+          case 'migrated': {
+            const raw = parseMigratedEvent(ev.data, requestId)
+            this.syncIncarnation(raw.provider, undefined, raw.compute_generation)
+            await invokeCallback(opts.onMigrated, {
+              previousProvider: raw.previous_provider,
+              provider: raw.provider,
+              computeGeneration: raw.compute_generation,
+            })
+            break
+          }
+          case 'retry': {
+            const raw = parseRetryEvent(ev.data, requestId)
+            // Server resets output buffer before replaying an idempotent exec.
+            stdout = ''
+            stderr = ''
+            this.syncIncarnation(raw.provider, undefined, raw.compute_generation)
+            await invokeCallback(opts.onRetry, {
+              reason: raw.reason,
+              previousProvider: raw.previous_provider,
+              provider: raw.provider,
+              computeGeneration: raw.compute_generation,
+              checkpointRestored: raw.checkpoint_restored,
+            })
+            break
+          }
           case 'exit': {
             const exit = parseExitEvent(ev.data, requestId)
-            return toExecResult({ stdout, stderr, exit_code: exit.exit_code, duration_ms: exit.duration_ms })
+            return toExecResult({
+              stdout,
+              stderr,
+              exit_code: exit.exit_code,
+              duration_ms: exit.duration_ms,
+              provider: exit.provider,
+              compute_generation: exit.compute_generation,
+              recovered: exit.recovered,
+            })
           }
           case 'error':
             throw errorFromEnvelope(parseErrorEvent(ev.data, requestId), { requestId })
@@ -194,6 +298,52 @@ export class Sandbox {
     } finally {
       r.close()
     }
+  }
+
+  /** Live-migrates this portable sandbox to another eligible provider. Never retried. */
+  async migrate(opts: MigrateSandboxOptions = {}): Promise<MigrateSandboxResult> {
+    const body: Partial<ApiMigrateSandboxRequest> = {}
+    if (opts.providers?.length) body.providers = [...opts.providers]
+    if (opts.region !== undefined) body.region = opts.region
+    const strategy = validateStrategy(opts.strategy)
+    if (strategy !== undefined) body.strategy = strategy
+    if (opts.excludeCurrent !== undefined) body.exclude_current = opts.excludeCurrent
+    if (opts.force !== undefined) body.force = opts.force
+
+    const raw = await this.http.json<ApiMigrateSandboxResponse>({
+      method: 'POST',
+      path: `${this.endpoint()}/migrate`,
+      json: body,
+      timeoutS: opts.requestTimeout ?? this.http.config.createTimeoutS,
+      signal: opts.signal,
+      retry: false,
+    })
+    const result = toMigrateSandboxResult(raw)
+    this.syncIncarnation(result.sandbox.provider, result.sandbox.region ?? '', result.computeGeneration)
+    return result
+  }
+
+  /** Recovers a stopped or lost portable sandbox onto fresh compute. Never retried. */
+  async recover(opts: RecoverSandboxOptions = {}): Promise<RecoverSandboxResult> {
+    const body: ApiRecoverSandboxRequest = {}
+    if (opts.providers?.length) body.providers = [...opts.providers]
+    if (opts.region !== undefined) body.region = opts.region
+    const strategy = validateStrategy(opts.strategy)
+    if (strategy !== undefined) body.strategy = strategy
+    if (opts.timeout !== undefined) body.timeout_s = secondsToTimeoutS(opts.timeout, 'timeout')
+    if (opts.restoreCheckpoint !== undefined) body.restore_checkpoint = opts.restoreCheckpoint
+
+    const raw = await this.http.json<ApiRecoverSandboxResponse>({
+      method: 'POST',
+      path: `${this.endpoint()}/recover`,
+      json: body,
+      timeoutS: opts.requestTimeout ?? this.http.config.createTimeoutS,
+      signal: opts.signal,
+      retry: false,
+    })
+    const result = toRecoverSandboxResult(raw)
+    this.syncIncarnation(result.sandbox.provider, result.sandbox.region ?? '', result.sandbox.computeGeneration)
+    return result
   }
 
   /** Fetches fresh sandbox state and metadata from the server. */
@@ -260,13 +410,21 @@ class CallbackFailure {
   constructor(readonly inner: unknown) {}
 }
 
-async function invokeCallback(fn: ((data: string) => unknown) | undefined, data: string): Promise<void> {
+async function invokeCallback<T>(fn: ((arg: T) => unknown) | undefined, arg: T): Promise<void> {
   if (!fn) return
   try {
-    await fn(data)
+    await fn(arg)
   } catch (err) {
     throw new CallbackFailure(err)
   }
+}
+
+function malformedEvent(kind: string, data: string, requestId: string | undefined, cause?: unknown): StreamError {
+  return new StreamError(`malformed ${kind} from server: ${data.slice(0, 200)}`, {
+    code: 'stream_error',
+    requestId,
+    cause,
+  })
 }
 
 function parseJSONObject(data: string, requestId: string | undefined): Record<string, unknown> {
@@ -274,47 +432,72 @@ function parseJSONObject(data: string, requestId: string | undefined): Record<st
   try {
     parsed = JSON.parse(data)
   } catch (err) {
-    throw new StreamError(`malformed event from server: ${data.slice(0, 200)}`, {
-      code: 'stream_error',
-      requestId,
-      cause: err,
-    })
+    throw malformedEvent('event', data, requestId, err)
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new StreamError(`malformed event from server: ${data.slice(0, 200)}`, { code: 'stream_error', requestId })
+    throw malformedEvent('event', data, requestId)
   }
   return parsed as Record<string, unknown>
 }
 
 function parseOutputEvent(data: string, requestId: string | undefined): ApiExecOutputEvent {
   const obj = parseJSONObject(data, requestId)
-  if (typeof obj.data !== 'string') {
-    throw new StreamError(`malformed output event from server: ${data.slice(0, 200)}`, {
-      code: 'stream_error',
-      requestId,
-    })
-  }
+  if (typeof obj.data !== 'string') throw malformedEvent('output event', data, requestId)
   return { data: obj.data }
+}
+
+function parseMigratedEvent(data: string, requestId: string | undefined): ApiExecMigratedEvent {
+  const obj = parseJSONObject(data, requestId)
+  if (
+    typeof obj.previous_provider !== 'string' ||
+    typeof obj.provider !== 'string' ||
+    typeof obj.compute_generation !== 'number'
+  ) {
+    throw malformedEvent('migrated event', data, requestId)
+  }
+  return {
+    previous_provider: obj.previous_provider,
+    provider: obj.provider,
+    compute_generation: obj.compute_generation,
+  }
+}
+
+function parseRetryEvent(data: string, requestId: string | undefined): ApiExecRetryEvent {
+  const obj = parseJSONObject(data, requestId)
+  if (
+    typeof obj.reason !== 'string' ||
+    typeof obj.previous_provider !== 'string' ||
+    typeof obj.provider !== 'string' ||
+    typeof obj.compute_generation !== 'number' ||
+    typeof obj.checkpoint_restored !== 'boolean'
+  ) {
+    throw malformedEvent('retry event', data, requestId)
+  }
+  return {
+    reason: obj.reason,
+    previous_provider: obj.previous_provider,
+    provider: obj.provider,
+    compute_generation: obj.compute_generation,
+    checkpoint_restored: obj.checkpoint_restored,
+  }
 }
 
 function parseExitEvent(data: string, requestId: string | undefined): ApiExecExitEvent {
   const obj = parseJSONObject(data, requestId)
   if (typeof obj.exit_code !== 'number' || typeof obj.duration_ms !== 'number') {
-    throw new StreamError(`malformed exit event from server: ${data.slice(0, 200)}`, {
-      code: 'stream_error',
-      requestId,
-    })
+    throw malformedEvent('exit event', data, requestId)
   }
-  return { exit_code: obj.exit_code, duration_ms: obj.duration_ms }
+  const out: ApiExecExitEvent = { exit_code: obj.exit_code, duration_ms: obj.duration_ms }
+  if (typeof obj.provider === 'string') out.provider = obj.provider
+  if (typeof obj.compute_generation === 'number') out.compute_generation = obj.compute_generation
+  if (typeof obj.recovered === 'boolean') out.recovered = obj.recovered
+  return out
 }
 
 function parseErrorEvent(data: string, requestId: string | undefined): ApiErrorBody {
   const obj = parseJSONObject(data, requestId)
   if (typeof obj.error !== 'object' || obj.error === null || Array.isArray(obj.error)) {
-    throw new StreamError(`malformed error event from server: ${data.slice(0, 200)}`, {
-      code: 'stream_error',
-      requestId,
-    })
+    throw malformedEvent('error event', data, requestId)
   }
   return obj as unknown as ApiErrorBody
 }

@@ -106,13 +106,13 @@ export class SandboxFiles {
   }
 }
 
-function checkPath(path: string): void {
+export function checkPath(path: string): void {
   if (typeof path !== 'string' || path === '') {
     throw new InvalidArgumentError('path must be a non-empty string', { code: 'invalid_argument' })
   }
 }
 
-async function toBytes(data: UploadData): Promise<Uint8Array> {
+export async function toBytes(data: UploadData): Promise<Uint8Array> {
   if (typeof data === 'string') return new TextEncoder().encode(data)
   if (data instanceof Uint8Array) return data
   if (data instanceof ArrayBuffer) return new Uint8Array(data)
