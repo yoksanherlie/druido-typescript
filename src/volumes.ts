@@ -57,6 +57,12 @@ export class Volumes {
 
   /** Creates or branches a durable volume. Never retried. */
   async create(opts: CreateVolumeOptions = {}): Promise<VolumeInfo> {
+    if (opts.name !== undefined && (typeof opts.name !== 'string' || opts.name.length > 64)) {
+      throw new InvalidArgumentError('name must be a string of at most 64 characters', { code: 'invalid_argument' })
+    }
+    if (opts.fromCheckpoint !== undefined && !opts.fromVolumeId) {
+      throw new InvalidArgumentError('fromCheckpoint requires fromVolumeId', { code: 'invalid_argument' })
+    }
     const body: ApiCreateVolumeRequest = {}
     if (opts.name !== undefined) body.name = opts.name
     if (opts.backend !== undefined) body.backend = opts.backend
@@ -139,8 +145,10 @@ export class Volumes {
 
   /** Creates a named checkpoint of a volume. Never retried. */
   async createCheckpoint(volumeId: string, name: string, opts: RequestOptions = {}): Promise<VolumeCheckpoint> {
-    if (typeof name !== 'string' || name.trim() === '') {
-      throw new InvalidArgumentError('name must be a non-empty string', { code: 'invalid_argument' })
+    if (typeof name !== 'string' || name.trim() === '' || name.length > 64) {
+      throw new InvalidArgumentError('name must be a non-empty string of at most 64 characters', {
+        code: 'invalid_argument',
+      })
     }
     const body: ApiCreateCheckpointRequest = { name }
     const raw = await this.http.json<ApiVolumeCheckpoint>({

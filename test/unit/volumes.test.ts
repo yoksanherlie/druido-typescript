@@ -212,7 +212,12 @@ describe('Volumes and portability', () => {
     await expect(client.volumes.delete('vol_missing')).rejects.toBeInstanceOf(VolumeNotFoundError)
 
     await expect(client.volumes.list({ limit: 0 })).rejects.toBeInstanceOf(InvalidArgumentError)
+    await expect(client.volumes.create({ name: 'a'.repeat(65) })).rejects.toBeInstanceOf(InvalidArgumentError)
+    await expect(client.volumes.create({ fromCheckpoint: 'snap-1' })).rejects.toBeInstanceOf(InvalidArgumentError)
     await expect(client.volumes.createCheckpoint('vol_abc123', '  ')).rejects.toBeInstanceOf(InvalidArgumentError)
+    await expect(client.volumes.createCheckpoint('vol_abc123', 'c'.repeat(65))).rejects.toBeInstanceOf(
+      InvalidArgumentError,
+    )
     await expect(client.volumes.readFile('vol_abc123', '')).rejects.toBeInstanceOf(InvalidArgumentError)
   })
 
