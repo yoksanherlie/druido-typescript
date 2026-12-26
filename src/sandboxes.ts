@@ -8,9 +8,25 @@ import type {
 import type { RequestOptions } from './config.js'
 import { DruidoError, InvalidArgumentError, SandboxNotFoundError } from './errors.js'
 import type { HttpClient } from './http.js'
-import { secondsToTimeoutS, toRoutingInfo, toSandboxInfo, validateEgress, validateRouting } from './parse.js'
+import {
+  secondsToTimeoutS,
+  toMountRequests,
+  toPortabilityWire,
+  toRoutingInfo,
+  toSandboxInfo,
+  validateEgress,
+  validateLimit,
+  validateRouting,
+} from './parse.js'
 import { type DeleteSandboxOptions, Sandbox } from './sandbox.js'
-import type { NetworkOptions, RoutingOptions, SandboxInfo, SandboxState } from './types.js'
+import type {
+  MountRequest,
+  NetworkOptions,
+  PortabilityPolicy,
+  RoutingOptions,
+  SandboxInfo,
+  SandboxState,
+} from './types.js'
 
 /** Options for `client.sandboxes.create()`. */
 export interface CreateSandboxOptions extends RequestOptions {
@@ -32,6 +48,10 @@ export interface CreateSandboxOptions extends RequestOptions {
   routing?: RoutingOptions
   /** Outbound network policy (`egress: 'allow' | 'none'`). */
   network?: NetworkOptions
+  /** Durable volumes to attach at sandbox creation. */
+  mounts?: MountRequest[]
+  /** Failover, flush-barrier, and pre-exec checkpoint policy. */
+  portability?: PortabilityPolicy
 }
 
 /** Options for `client.sandboxes.connect()`. */
@@ -102,6 +122,13 @@ export class Sandboxes {
       if (requestedEgress !== undefined) body.network = { egress: requestedEgress }
     }
 
+    if (opts.mounts && opts.mounts.length > 0) {
+      body.mounts = toMountRequests(opts.mounts)
+    }
+    if (opts.portability !== undefined) {
+      body.portability = toPortabilityWire(opts.portability)
+    }
+
     const res = await this.http.json<ApiCreateSandboxResponse>({
       method: 'POST',
       path: '/v1/sandboxes',
@@ -125,6 +152,7 @@ export class Sandboxes {
       id: res.id,
       provider: res.provider,
       region: res.region || undefined,
+      computeGeneration: res.compute_generation,
       routing: toRoutingInfo(res.routing, res),
       http: this.http,
     })
@@ -147,6 +175,7 @@ export class Sandboxes {
       id: info.id,
       provider: info.provider,
       region: info.region,
+      computeGeneration: info.computeGeneration,
       http: this.http,
     })
   }
@@ -165,16 +194,14 @@ export class Sandboxes {
 
   /** Lists sandboxes owned by this API key, newest first. */
   async list(opts: ListSandboxesOptions = {}): Promise<SandboxInfo[]> {
-    if (opts.limit !== undefined && (!Number.isInteger(opts.limit) || opts.limit < 1 || opts.limit > 1000)) {
-      throw new InvalidArgumentError('limit must be an integer between 1 and 1000', { code: 'invalid_argument' })
-    }
+    const limit = validateLimit(opts.limit)
     const raw = await this.http.json<ApiListSandboxesResponse>({
       method: 'GET',
       path: '/v1/sandboxes',
       query: {
         state: opts.state,
         provider: opts.provider,
-        limit: opts.limit,
+        limit,
       },
       timeoutS: opts.requestTimeout,
       signal: opts.signal,

@@ -5,14 +5,22 @@ import type {
   ApiExecResult,
   ApiLatencySummary,
   ApiListProvidersResponse,
+  ApiMigrateSandboxResponse,
+  ApiMountRequest,
+  ApiPortabilityPolicy,
   ApiProviderInfo,
   ApiProviderOpStats,
+  ApiRecoverSandboxResponse,
   ApiRouteHealth,
   ApiRoutingSummary,
   ApiSandbox,
+  ApiSandboxMount,
   ApiSizing,
   ApiStatsReport,
   ApiTelemetryCounters,
+  ApiVolume,
+  ApiVolumeCheckpoint,
+  ApiVolumeFileEntry,
 } from './api.js'
 import { InvalidArgumentError } from './errors.js'
 import type {
@@ -21,20 +29,31 @@ import type {
   CommandShell,
   ExecResult,
   LatencySummary,
+  MigrateSandboxResult,
+  MountMode,
+  MountRequest,
   NetworkEgress,
+  PortabilityPolicy,
   ProviderInfo,
   ProviderOpStats,
   ProvidersResponse,
+  RecoverSandboxResult,
   RequestedSize,
   RouteHealth,
   RoutingAttempt,
   RoutingCandidate,
   RoutingInfo,
   RoutingOptions,
+  RoutingStrategy,
+  RoutingSummary,
   SandboxInfo,
+  SandboxMount,
   Sizing,
   StatsReport,
   TelemetryCounters,
+  VolumeCheckpoint,
+  VolumeFileEntry,
+  VolumeInfo,
 } from './types.js'
 
 export const MAX_EXEC_TIMEOUT_S = 24 * 60 * 60
@@ -45,6 +64,7 @@ const VALID_STRATEGIES = new Set(['priority', 'cheapest', 'fastest', 'reliable']
 const VALID_SIZE_FITS = new Set(['demote', 'strict', 'off'])
 const VALID_EGRESS = new Set(['allow', 'none'])
 const VALID_SHELLS = new Set(['sh', 'bash', 'auto'])
+const VALID_MOUNT_MODES = new Set(['rw_exclusive', 'ro', 'rw_shared'])
 
 export function secondsToTimeoutS(timeout: number, name = 'timeout'): number {
   if (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0) {
@@ -75,6 +95,14 @@ export function validateWindowS(window: number, name = 'window'): number {
   return window
 }
 
+export function validateLimit(limit: number | undefined): number | undefined {
+  if (limit === undefined) return undefined
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+    throw new InvalidArgumentError('limit must be an integer between 1 and 1000', { code: 'invalid_argument' })
+  }
+  return limit
+}
+
 export function validateShell(shell: string): CommandShell {
   if (!VALID_SHELLS.has(shell)) {
     throw new InvalidArgumentError(`shell must be one of 'auto', 'sh', or 'bash', got ${JSON.stringify(shell)}`, {
@@ -84,14 +112,20 @@ export function validateShell(shell: string): CommandShell {
   return shell as CommandShell
 }
 
-export function validateRouting(routing: RoutingOptions | undefined): RoutingOptions | undefined {
-  if (!routing) return undefined
-  if (routing.strategy !== undefined && !VALID_STRATEGIES.has(routing.strategy)) {
+export function validateStrategy(strategy: string | undefined, name = 'strategy'): RoutingStrategy | undefined {
+  if (strategy === undefined) return undefined
+  if (!VALID_STRATEGIES.has(strategy)) {
     throw new InvalidArgumentError(
-      `routing.strategy must be one of priority/cheapest/fastest/reliable, got ${JSON.stringify(routing.strategy)}`,
+      `${name} must be one of priority/cheapest/fastest/reliable, got ${JSON.stringify(strategy)}`,
       { code: 'invalid_argument' },
     )
   }
+  return strategy as RoutingStrategy
+}
+
+export function validateRouting(routing: RoutingOptions | undefined): RoutingOptions | undefined {
+  if (!routing) return undefined
+  validateStrategy(routing.strategy, 'routing.strategy')
   if (routing.sizeFit !== undefined && !VALID_SIZE_FITS.has(routing.sizeFit)) {
     throw new InvalidArgumentError(
       `routing.sizeFit must be one of demote/strict/off, got ${JSON.stringify(routing.sizeFit)}`,
@@ -109,6 +143,42 @@ export function validateEgress(egress: string | undefined): NetworkEgress | unde
     })
   }
   return egress as NetworkEgress
+}
+
+export function toMountRequests(mounts: readonly MountRequest[]): ApiMountRequest[] {
+  return mounts.map((m, i) => {
+    if (typeof m.volumeId !== 'string' || m.volumeId === '') {
+      throw new InvalidArgumentError(`mounts[${i}].volumeId must be a non-empty string`, { code: 'invalid_argument' })
+    }
+    if (m.mode !== undefined && !VALID_MOUNT_MODES.has(m.mode)) {
+      throw new InvalidArgumentError(
+        `mounts[${i}].mode must be one of rw_exclusive/ro/rw_shared, got ${JSON.stringify(m.mode)}`,
+        { code: 'invalid_argument' },
+      )
+    }
+    const out: ApiMountRequest = { volume_id: m.volumeId }
+    if (m.path !== undefined) out.path = m.path
+    if (m.mode !== undefined) out.mode = m.mode as MountMode
+    if (m.subpath !== undefined) out.subpath = m.subpath
+    return out
+  })
+}
+
+export function toPortabilityWire(p: PortabilityPolicy): ApiPortabilityPolicy {
+  if (
+    p.maxFailovers !== undefined &&
+    (!Number.isInteger(p.maxFailovers) || p.maxFailovers < 0 || p.maxFailovers > 100)
+  ) {
+    throw new InvalidArgumentError('portability.maxFailovers must be an integer between 0 and 100', {
+      code: 'invalid_argument',
+    })
+  }
+  const out: ApiPortabilityPolicy = {}
+  if (p.autoFailover !== undefined) out.auto_failover = p.autoFailover
+  if (p.syncAfterExec !== undefined) out.sync_after_exec = p.syncAfterExec
+  if (p.checkpointBeforeExec !== undefined) out.checkpoint_before_exec = p.checkpointBeforeExec
+  if (p.maxFailovers !== undefined) out.max_failovers = p.maxFailovers
+  return out
 }
 
 export function formatRfc3339(value: Date | string): string {
@@ -135,6 +205,26 @@ export function toCandidateSizing(z: ApiCandidateSizing): CandidateSizing {
   }
 }
 
+function toSandboxMount(m: ApiSandboxMount): SandboxMount {
+  const out: SandboxMount = {
+    volumeId: m.volume_id,
+    path: m.path,
+    mode: m.mode,
+    leaseEpoch: m.lease_epoch,
+  }
+  if (m.subpath !== undefined) out.subpath = m.subpath
+  return out
+}
+
+function toPortabilityPolicy(p: ApiPortabilityPolicy): PortabilityPolicy {
+  const out: PortabilityPolicy = {}
+  if (p.auto_failover !== undefined) out.autoFailover = p.auto_failover
+  if (p.sync_after_exec !== undefined) out.syncAfterExec = p.sync_after_exec
+  if (p.checkpoint_before_exec !== undefined) out.checkpointBeforeExec = p.checkpoint_before_exec
+  if (p.max_failovers !== undefined) out.maxFailovers = p.max_failovers
+  return out
+}
+
 export function toSandboxInfo(sb: ApiSandbox): SandboxInfo {
   const info: SandboxInfo = {
     id: sb.id,
@@ -158,14 +248,17 @@ export function toSandboxInfo(sb: ApiSandbox): SandboxInfo {
   if (sb.end_reason) info.endReason = sb.end_reason
   if (sb.est_cost_usd !== undefined) info.estCostUsd = sb.est_cost_usd
   if (sb.sizing) info.sizing = toSizing(sb.sizing)
+  if (sb.mounts) info.mounts = sb.mounts.map(toSandboxMount)
+  if (sb.compute_generation !== undefined) info.computeGeneration = sb.compute_generation
+  if (sb.failover_count !== undefined) info.failoverCount = sb.failover_count
+  if (sb.portability) info.portability = toPortabilityPolicy(sb.portability)
   return info
 }
 
-export function toRoutingInfo(r: ApiRoutingSummary, sb: ApiCreateSandboxResponse): RoutingInfo {
-  const info: RoutingInfo = {
+export function toRoutingSummary(r: ApiRoutingSummary): RoutingSummary {
+  return {
     decisionId: r.decision_id,
     strategy: r.strategy,
-    provider: sb.provider,
     explored: r.explored,
     candidates: (r.candidates ?? []).map((c) => {
       const out: RoutingCandidate = { provider: c.provider, score: c.score }
@@ -182,6 +275,13 @@ export function toRoutingInfo(r: ApiRoutingSummary, sb: ApiCreateSandboxResponse
       return out
     }),
     routerOverheadMs: r.router_overhead_ms,
+  }
+}
+
+export function toRoutingInfo(r: ApiRoutingSummary, sb: ApiCreateSandboxResponse): RoutingInfo {
+  const info: RoutingInfo = {
+    ...toRoutingSummary(r),
+    provider: sb.provider,
     cold: sb.cold,
   }
   if (sb.region) info.region = sb.region
@@ -189,8 +289,64 @@ export function toRoutingInfo(r: ApiRoutingSummary, sb: ApiCreateSandboxResponse
   return info
 }
 
-export function toExecResult(r: ApiExecResult): ExecResult {
+export function toMigrateSandboxResult(r: ApiMigrateSandboxResponse): MigrateSandboxResult {
   return {
+    sandbox: toSandboxInfo(r.sandbox),
+    routing: toRoutingSummary(r.routing),
+    previousProvider: r.previous_provider,
+    computeGeneration: r.compute_generation,
+  }
+}
+
+export function toRecoverSandboxResult(r: ApiRecoverSandboxResponse): RecoverSandboxResult {
+  return {
+    sandbox: toSandboxInfo(r.sandbox),
+    routing: toRoutingSummary(r.routing),
+    volumeDirty: r.volume_dirty,
+  }
+}
+
+export function toVolumeInfo(v: ApiVolume): VolumeInfo {
+  const out: VolumeInfo = {
+    id: v.id,
+    backend: v.backend,
+    state: v.state,
+    leaseEpoch: v.lease_epoch,
+    dirty: v.dirty,
+    createdAt: new Date(v.created_at),
+    updatedAt: new Date(v.updated_at),
+  }
+  if (v.name !== undefined) out.name = v.name
+  if (v.region !== undefined) out.region = v.region
+  if (v.credential_source !== undefined) out.credentialSource = v.credential_source
+  if (v.active_sandbox_id !== undefined) out.activeSandboxId = v.active_sandbox_id
+  if (v.last_synced_at !== undefined) out.lastSyncedAt = new Date(v.last_synced_at)
+  if (v.last_checkpoint !== undefined) out.lastCheckpoint = v.last_checkpoint
+  if (v.metadata !== undefined) out.metadata = { ...v.metadata }
+  return out
+}
+
+export function toVolumeCheckpoint(c: ApiVolumeCheckpoint): VolumeCheckpoint {
+  return {
+    id: c.id,
+    volumeId: c.volume_id,
+    name: c.name,
+    createdAt: new Date(c.created_at),
+  }
+}
+
+export function toVolumeFileEntry(e: ApiVolumeFileEntry): VolumeFileEntry {
+  const out: VolumeFileEntry = {
+    path: e.path,
+    isDir: e.is_dir,
+    size: e.size,
+  }
+  if (e.mod_time !== undefined) out.modTime = new Date(e.mod_time)
+  return out
+}
+
+export function toExecResult(r: ApiExecResult): ExecResult {
+  const out: ExecResult = {
     stdout: r.stdout,
     stderr: r.stderr,
     exitCode: r.exit_code,
@@ -198,6 +354,10 @@ export function toExecResult(r: ApiExecResult): ExecResult {
     stdoutTruncated: Boolean(r.stdout_truncated),
     stderrTruncated: Boolean(r.stderr_truncated),
   }
+  if (r.provider) out.provider = r.provider
+  if (r.compute_generation !== undefined) out.computeGeneration = r.compute_generation
+  if (r.recovered !== undefined) out.recovered = r.recovered
+  return out
 }
 
 export function toLatencySummary(l: ApiLatencySummary): LatencySummary {
@@ -225,6 +385,8 @@ export function toCapabilities(c: ApiCapabilities): Capabilities {
     hostIsolated: c.host_isolated,
   }
   if (c.default_template) out.defaultTemplate = c.default_template
+  if (c.volume_backends) out.volumeBackends = [...c.volume_backends]
+  if (c.out_of_vm_volume_backends) out.outOfVmVolumeBackends = [...c.out_of_vm_volume_backends]
   return out
 }
 

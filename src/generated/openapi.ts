@@ -120,6 +120,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/sandboxes/{id}/migrate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido sandbox ID. */
+                id: components["parameters"]["SandboxID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Live-migrate a portable sandbox to another provider
+         * @description Flushes and detaches mounted volumes on the current compute incarnation,
+         *     advances lease epochs after revoking old mount tokens, boots a new
+         *     incarnation on another eligible provider, and atomically swaps the
+         *     active incarnation.
+         */
+        post: operations["migrateSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandboxes/{id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido sandbox ID. */
+                id: components["parameters"]["SandboxID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Recover a stopped or lost portable sandbox onto fresh compute
+         * @description Fences any leftover mount tokens and delegations, optionally restores a
+         *     named checkpoint on writable mounts, boots fresh compute on an eligible
+         *     provider, and re-attaches the sandbox's volumes.
+         */
+        post: operations["recoverSandbox"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sandboxes/{id}/exec": {
         parameters: {
             query?: never;
@@ -259,6 +310,107 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/volumes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List persistent volumes */
+        get: operations["listVolumes"];
+        put?: never;
+        /** Create or branch a persistent volume */
+        post: operations["createVolume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/volumes/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        /** Get a volume */
+        get: operations["getVolume"];
+        put?: never;
+        post?: never;
+        /** Delete a volume */
+        delete: operations["deleteVolume"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/volumes/{id}/sync": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Verify and mark a volume synced */
+        post: operations["syncVolume"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/volumes/{id}/checkpoints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        /** List checkpoints of a volume */
+        get: operations["listVolumeCheckpoints"];
+        put?: never;
+        /** Create a named checkpoint of a volume */
+        post: operations["createVolumeCheckpoint"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/volumes/{id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        /** Read a file or list a directory inside a volume */
+        get: operations["readOrListVolumeFiles"];
+        /** Write a file directly into a volume */
+        put: operations["writeVolumeFile"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/stats": {
         parameters: {
             query?: never;
@@ -314,9 +466,10 @@ export interface components {
                  * @description Stable machine-readable reason.
                  * @enum {string}
                  */
-                code: "not_found" | "sandbox_not_found" | "invalid_argument" | "unauthorized" | "conflict" | "unsupported" | "timeout" | "command_timeout" | "template_unavailable" | "provider_error" | "no_candidates" | "internal" | "canceled";
+                code: "not_found" | "sandbox_not_found" | "invalid_argument" | "unauthorized" | "conflict" | "unsupported" | "timeout" | "command_timeout" | "template_unavailable" | "provider_error" | "no_candidates" | "volume_not_found" | "volume_attached" | "volume_dirty" | "compute_lost_recovered" | "mount_failed" | "internal" | "canceled";
                 message: string;
                 class: components["schemas"]["ErrorClass"];
+                recovery?: components["schemas"]["RecoveryDetails"];
             };
         };
         /**
@@ -449,6 +602,52 @@ export interface components {
             workload_type?: string;
             routing?: components["schemas"]["RoutingOptions"];
             network?: components["schemas"]["NetworkOptions"];
+            /** @description Durable volumes to attach at sandbox creation. */
+            mounts?: components["schemas"]["MountRequest"][];
+            portability?: components["schemas"]["PortabilityPolicy"];
+        };
+        PortabilityPolicy: {
+            /** @description Automatically fence dead compute and provision replacement compute on another provider. */
+            auto_failover?: boolean;
+            /** @description Run a mount flush barrier after each successful exec and write_file call. */
+            sync_after_exec?: boolean;
+            /** @description Take a pre-exec volume checkpoint for idempotent rollback and replay. */
+            checkpoint_before_exec?: boolean;
+            /** @description Maximum automatic failovers (0 uses server default 3). */
+            max_failovers?: number;
+        };
+        RecoveryDetails: {
+            recovered: boolean;
+            provider: string;
+            compute_generation: number;
+            volume_dirty: boolean;
+            partial_stdout?: string;
+            partial_stderr?: string;
+        };
+        /**
+         * @default rw_exclusive
+         * @enum {string}
+         */
+        MountMode: "rw_exclusive" | "ro" | "rw_shared";
+        MountRequest: {
+            /** @example vol_k3j5xq2m7a4bdzr6t5ycwn3e1u */
+            volume_id: string;
+            /**
+             * @description Absolute mount path inside the sandbox.
+             * @default /workspace
+             */
+            path: string;
+            mode?: components["schemas"]["MountMode"];
+            /** @description Optional volume-relative subdirectory to mount. */
+            subpath?: string;
+        };
+        SandboxMount: {
+            volume_id: string;
+            path: string;
+            mode: components["schemas"]["MountMode"];
+            subpath?: string;
+            /** Format: int64 */
+            lease_epoch: number;
         };
         /**
          * @description Outbound network policy. Decoded strictly: an unknown key is a 400
@@ -521,9 +720,10 @@ export interface components {
              *     failing long past the expiry); the sandbox is ended and priced as
              *     of its expiry. `lost`: the provider lost it before its expiry
              *     (see the API conventions); priced up to when Druido noticed.
+             *     `migrated`: replaced by a new compute incarnation on another provider.
              * @enum {string}
              */
-            end_reason?: "deleted" | "expired" | "unreachable" | "lost";
+            end_reason?: "deleted" | "expired" | "unreachable" | "lost" | "migrated";
             /**
              * @description Estimated lifetime cost, set when the sandbox ends: price table x
              *     actual resources x lifetime. A sandbox that expired is priced up
@@ -532,6 +732,12 @@ export interface components {
             est_cost_usd?: number;
             network: components["schemas"]["SandboxNetwork"];
             sizing?: components["schemas"]["Sizing"];
+            mounts?: components["schemas"]["SandboxMount"][];
+            /** @description Current compute incarnation generation (starts at 1, increments on failover or migration). */
+            compute_generation?: number;
+            /** @description Number of automatic failovers performed for this sandbox. */
+            failover_count?: number;
+            portability?: components["schemas"]["PortabilityPolicy"];
         };
         Attempt: {
             provider: string;
@@ -571,6 +777,33 @@ export interface components {
             /** @description The create paid a one-off cost (e.g. image pull). */
             cold: boolean;
         };
+        MigrateSandboxRequest: {
+            providers?: string[];
+            region?: string;
+            strategy?: components["schemas"]["Strategy"];
+            /** @default true */
+            exclude_current: boolean;
+            /** @default false */
+            force: boolean;
+        };
+        MigrateSandboxResponse: {
+            sandbox: components["schemas"]["Sandbox"];
+            routing: components["schemas"]["RoutingSummary"];
+            previous_provider: string;
+            compute_generation: number;
+        };
+        RecoverSandboxRequest: {
+            providers?: string[];
+            region?: string;
+            strategy?: components["schemas"]["Strategy"];
+            timeout_s?: number;
+            restore_checkpoint?: string;
+        };
+        RecoverSandboxResponse: {
+            sandbox: components["schemas"]["Sandbox"];
+            routing: components["schemas"]["RoutingSummary"];
+            volume_dirty: boolean;
+        };
         ExecRequest: {
             /** @description Shell command line, run by `shell`. */
             cmd: string;
@@ -598,6 +831,8 @@ export interface components {
              */
             timeout_ms?: number;
             label?: components["schemas"]["OpLabel"];
+            /** @description Allow rollback to the pre-exec checkpoint and transparent replay if compute dies mid-exec. */
+            idempotent?: boolean;
         };
         ExecResult: {
             stdout: string;
@@ -614,15 +849,35 @@ export interface components {
             stdout_truncated?: boolean;
             /** @description Same for stderr. */
             stderr_truncated?: boolean;
+            provider?: string;
+            compute_generation?: number;
+            recovered?: boolean;
         };
         /** @description Payload of `stdout` and `stderr` SSE events. */
         ExecOutputEvent: {
             data: string;
         };
+        /** @description Payload of the `migrated` SSE event emitted when idle-loss failover succeeds before exec starts. */
+        ExecMigratedEvent: {
+            previous_provider: string;
+            provider: string;
+            compute_generation: number;
+        };
+        /** @description Payload of the `retry` SSE event emitted before replaying an idempotent exec on replacement compute. */
+        ExecRetryEvent: {
+            reason: string;
+            previous_provider: string;
+            provider: string;
+            compute_generation: number;
+            checkpoint_restored: boolean;
+        };
         /** @description Payload of the terminal `exit` SSE event. */
         ExecExitEvent: {
             exit_code: number;
             duration_ms: number;
+            provider?: string;
+            compute_generation?: number;
+            recovered?: boolean;
         };
         /** @description Payload of the terminal `error` SSE event (same shape as Error). */
         ExecErrorEvent: components["schemas"]["Error"];
@@ -647,6 +902,10 @@ export interface components {
              *     run on, private, CGNAT or link-local ranges, or cloud metadata.
              */
             host_isolated: boolean;
+            /** @description Volume backends this provider can mount. */
+            volume_backends?: string[];
+            /** @description Volume backends this provider can mount with `network.egress: none`. */
+            out_of_vm_volume_backends?: string[];
         };
         /** @description Milliseconds over successful operations. */
         LatencySummary: {
@@ -714,7 +973,58 @@ export interface components {
             warnings?: string[];
         };
         /** @enum {string} */
-        OpType: "create" | "exec" | "read_file" | "write_file" | "set_timeout" | "status" | "destroy";
+        OpType: "create" | "exec" | "read_file" | "write_file" | "set_timeout" | "status" | "destroy" | "volume_create" | "volume_delete" | "volume_mount" | "volume_sync" | "sandbox_migrate" | "sandbox_failover";
+        /** @enum {string} */
+        VolumeState: "creating" | "ready" | "deleting" | "deleted";
+        Volume: {
+            id: string;
+            name?: string;
+            backend: string;
+            region?: string;
+            /** @enum {string} */
+            credential_source?: "managed" | "byok";
+            state: components["schemas"]["VolumeState"];
+            lease_epoch: number;
+            active_sandbox_id?: string;
+            dirty: boolean;
+            /** Format: date-time */
+            last_synced_at?: string;
+            last_checkpoint?: string;
+            metadata?: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        CreateVolumeRequest: {
+            name?: string;
+            backend?: string;
+            region?: string;
+            metadata?: {
+                [key: string]: string;
+            };
+            from_volume_id?: string;
+            from_checkpoint?: string;
+        };
+        VolumeCheckpoint: {
+            id: string;
+            volume_id: string;
+            name: string;
+            /** Format: date-time */
+            created_at: string;
+        };
+        CreateCheckpointRequest: {
+            name: string;
+        };
+        VolumeFileEntry: {
+            path: string;
+            is_dir: boolean;
+            size: number;
+            /** Format: date-time */
+            mod_time?: string;
+        };
         /** @description Grouping dimensions; empty string when not grouped by that dimension. */
         GroupFields: {
             provider: string;
@@ -886,6 +1196,8 @@ export interface components {
         OpLabel: components["schemas"]["OpLabel"];
         /** @description Druido sandbox ID. */
         SandboxID: string;
+        /** @description Druido volume ID. */
+        VolumeID: string;
     };
     requestBodies: never;
     headers: never;
@@ -968,6 +1280,8 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
             500: components["responses"]["Internal"];
             502: components["responses"]["ProviderError"];
             503: components["responses"]["NoCandidates"];
@@ -1057,6 +1371,74 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
             502: components["responses"]["ProviderError"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    migrateSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido sandbox ID. */
+                id: components["parameters"]["SandboxID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MigrateSandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Migrated sandbox and routing summary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrateSandboxResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["ProviderError"];
+            503: components["responses"]["NoCandidates"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    recoverSandbox: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido sandbox ID. */
+                id: components["parameters"]["SandboxID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RecoverSandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Recovered sandbox and routing summary. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoverSandboxResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            502: components["responses"]["ProviderError"];
+            503: components["responses"]["NoCandidates"];
             504: components["responses"]["Timeout"];
         };
     };
@@ -1217,6 +1599,291 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+        };
+    };
+    listVolumes: {
+        parameters: {
+            query?: {
+                backend?: string;
+                state?: components["schemas"]["VolumeState"];
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching volumes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        volumes: components["schemas"]["Volume"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    createVolume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateVolumeRequest"];
+            };
+        };
+        responses: {
+            /** @description Volume created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Volume"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["ProviderError"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    getVolume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Volume details. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Volume"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    deleteVolume: {
+        parameters: {
+            query?: {
+                force?: boolean;
+            };
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Volume deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["ProviderError"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    syncVolume: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Synced volume. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Volume"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["ProviderError"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    listVolumeCheckpoints: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Volume checkpoints. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        checkpoints: components["schemas"]["VolumeCheckpoint"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+        };
+    };
+    createVolumeCheckpoint: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCheckpointRequest"];
+            };
+        };
+        responses: {
+            /** @description Checkpoint created. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VolumeCheckpoint"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["ProviderError"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    readOrListVolumeFiles: {
+        parameters: {
+            query?: {
+                /** @description Volume-relative file path to download. Omit to list a directory. */
+                path?: string;
+                /** @description Volume-relative directory path to list when `path` is omitted. */
+                dir?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description File contents (`application/octet-stream`) when `path` is set, or directory listing JSON otherwise. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "application/json": {
+                        entries: components["schemas"]["VolumeFileEntry"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["ProviderError"];
+            504: components["responses"]["Timeout"];
+        };
+    };
+    writeVolumeFile: {
+        parameters: {
+            query: {
+                path: string;
+            };
+            header?: never;
+            path: {
+                /** @description Druido volume ID. */
+                id: components["parameters"]["VolumeID"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description File written. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            413: components["responses"]["TooLarge"];
+            500: components["responses"]["Internal"];
+            502: components["responses"]["ProviderError"];
+            504: components["responses"]["Timeout"];
         };
     };
     getStats: {

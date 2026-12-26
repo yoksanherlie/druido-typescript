@@ -1,11 +1,12 @@
-import type { ApiErrorBody } from './api.js'
-import type { ErrorClass, ErrorCode, ExecResult, ServerErrorCode } from './types.js'
+import type { ApiErrorBody, ApiRecoveryDetails } from './api.js'
+import type { ErrorClass, ErrorCode, ExecResult, RecoveryDetails, ServerErrorCode } from './types.js'
 
 export interface DruidoErrorDetails {
   code?: ErrorCode | (string & {})
   errorClass?: ErrorClass | (string & {})
   statusCode?: number
   requestId?: string
+  recovery?: RecoveryDetails
   cause?: unknown
 }
 
@@ -44,8 +45,30 @@ export class SandboxNotFoundError extends NotFoundError {}
 /** File or directory was not found inside the sandbox (`not_found`). */
 export class SandboxFileNotFoundError extends NotFoundError {}
 
-/** Sandbox exists but is not running (e.g. stopped by provider; HTTP 409 `conflict`). */
+/** Volume does not exist, belongs to another org, or has been deleted (`volume_not_found`). */
+export class VolumeNotFoundError extends NotFoundError {}
+
+/** Base class for HTTP 409 conflict errors. */
 export class ConflictError extends DruidoError {}
+
+/** Volume is still attached to a running sandbox (`volume_attached`). */
+export class VolumeAttachedError extends ConflictError {}
+
+/** Volume requires explicit sync or checkpoint recovery before use (`volume_dirty`). */
+export class VolumeDirtyError extends ConflictError {}
+
+/**
+ * Compute died mid-exec and was automatically fenced and replaced
+ * (`compute_lost_recovered`, HTTP 409). The command was not replayed.
+ */
+export class ComputeLostRecoveredError extends ConflictError {
+  readonly recovery?: RecoveryDetails
+
+  constructor(message: string, details: DruidoErrorDetails = {}) {
+    super(message, details)
+    this.recovery = details.recovery
+  }
+}
 
 /** Provider deadline or SDK HTTP request timeout elapsed. */
 export class DruidoTimeoutError extends DruidoError {}
@@ -55,6 +78,9 @@ export class CommandTimeoutError extends DruidoTimeoutError {}
 
 /** Upstream provider failed (HTTP 502, code `provider_error`). */
 export class ProviderError extends DruidoError {}
+
+/** Mounting a durable volume onto compute failed (HTTP 502, code `mount_failed`). */
+export class MountFailedError extends ProviderError {}
 
 /** Router found no provider able to serve the request (HTTP 503, code `no_candidates`). */
 export class NoCandidatesError extends DruidoError {}
@@ -77,6 +103,9 @@ export class CommandExitError extends DruidoError implements ExecResult {
   readonly durationMs: number
   readonly stdoutTruncated: boolean
   readonly stderrTruncated: boolean
+  readonly provider?: string
+  readonly computeGeneration?: number
+  readonly recovered?: boolean
 
   constructor(result: ExecResult, details: { requestId?: string } = {}) {
     super(`command exited with status ${result.exitCode}`, {
@@ -90,6 +119,9 @@ export class CommandExitError extends DruidoError implements ExecResult {
     this.durationMs = result.durationMs
     this.stdoutTruncated = result.stdoutTruncated
     this.stderrTruncated = result.stderrTruncated
+    if (result.provider !== undefined) this.provider = result.provider
+    if (result.computeGeneration !== undefined) this.computeGeneration = result.computeGeneration
+    if (result.recovered !== undefined) this.recovered = result.recovered
   }
 }
 
@@ -102,10 +134,15 @@ const BY_CODE_RECORD: Record<ServerErrorCode, typeof DruidoError | undefined> = 
   template_unavailable: InvalidArgumentError,
   not_found: SandboxFileNotFoundError,
   sandbox_not_found: SandboxNotFoundError,
+  volume_not_found: VolumeNotFoundError,
   conflict: ConflictError,
+  volume_attached: VolumeAttachedError,
+  volume_dirty: VolumeDirtyError,
+  compute_lost_recovered: ComputeLostRecoveredError,
   timeout: DruidoTimeoutError,
   command_timeout: CommandTimeoutError,
   provider_error: ProviderError,
+  mount_failed: MountFailedError,
   no_candidates: NoCandidatesError,
   internal: undefined,
   canceled: undefined,
@@ -132,6 +169,19 @@ const BY_CLASS = new Map<string, typeof DruidoError>([
   ['provider_error', ProviderError],
 ])
 
+function toRecoveryDetails(r: ApiRecoveryDetails | undefined): RecoveryDetails | undefined {
+  if (!r) return undefined
+  const out: RecoveryDetails = {
+    recovered: r.recovered,
+    provider: r.provider,
+    computeGeneration: r.compute_generation,
+    volumeDirty: r.volume_dirty,
+  }
+  if (r.partial_stdout !== undefined) out.partialStdout = r.partial_stdout
+  if (r.partial_stderr !== undefined) out.partialStderr = r.partial_stderr
+  return out
+}
+
 /** Maps a Druido error envelope (JSON response or SSE `error` event) to a typed error. */
 export function errorFromEnvelope(
   body: ApiErrorBody | undefined,
@@ -144,6 +194,7 @@ export function errorFromEnvelope(
     errorClass: e?.class,
     statusCode: meta.statusCode,
     requestId: meta.requestId,
+    recovery: toRecoveryDetails(e?.recovery),
   }
   const message =
     e?.message ||

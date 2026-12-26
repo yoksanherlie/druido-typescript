@@ -12,6 +12,11 @@ export type ServerErrorCode =
   | 'template_unavailable'
   | 'provider_error'
   | 'no_candidates'
+  | 'volume_not_found'
+  | 'volume_attached'
+  | 'volume_dirty'
+  | 'compute_lost_recovered'
+  | 'mount_failed'
   | 'internal'
   | 'canceled'
 
@@ -22,9 +27,25 @@ export type SandboxState = 'running' | 'stopped' | 'ended'
 export type SizeFit = 'demote' | 'strict' | 'off'
 export type SizeSource = 'request' | 'provider' | 'config' | 'assumed'
 export type NetworkEgress = 'allow' | 'none'
-export type EndReason = 'deleted' | 'expired' | 'unreachable' | 'lost'
+export type EndReason = 'deleted' | 'expired' | 'unreachable' | 'lost' | 'migrated'
 export type CommandShell = 'sh' | 'bash' | 'auto'
-export type OpType = 'create' | 'exec' | 'read_file' | 'write_file' | 'set_timeout' | 'status' | 'destroy'
+export type MountMode = 'rw_exclusive' | 'ro' | 'rw_shared'
+export type VolumeState = 'creating' | 'ready' | 'deleting' | 'deleted'
+export type CredentialSource = 'managed' | 'byok'
+export type OpType =
+  | 'create'
+  | 'exec'
+  | 'read_file'
+  | 'write_file'
+  | 'set_timeout'
+  | 'status'
+  | 'destroy'
+  | 'volume_create'
+  | 'volume_delete'
+  | 'volume_mount'
+  | 'volume_sync'
+  | 'sandbox_migrate'
+  | 'sandbox_failover'
 export type ColdWarmOp = 'create' | 'exec'
 export type GroupByDimension = 'provider' | 'region' | 'workload_type' | 'label'
 export type ProviderHealth = 'ok' | 'error' | 'unknown'
@@ -42,6 +63,68 @@ export interface RoutingOptions {
 
 export interface NetworkOptions {
   egress?: NetworkEgress
+}
+
+export interface PortabilityPolicy {
+  autoFailover?: boolean
+  syncAfterExec?: boolean
+  checkpointBeforeExec?: boolean
+  maxFailovers?: number
+}
+
+export interface MountRequest {
+  volumeId: string
+  path?: string
+  mode?: MountMode
+  subpath?: string
+}
+
+export interface SandboxMount {
+  volumeId: string
+  path: string
+  mode: MountMode
+  subpath?: string
+  leaseEpoch: number
+}
+
+export interface RecoveryDetails {
+  recovered: boolean
+  provider: string
+  computeGeneration: number
+  volumeDirty: boolean
+  partialStdout?: string
+  partialStderr?: string
+}
+
+export interface VolumeInfo {
+  id: string
+  name?: string
+  backend: string
+  region?: string
+  credentialSource?: CredentialSource
+  state: VolumeState
+  leaseEpoch: number
+  activeSandboxId?: string
+  dirty: boolean
+  lastSyncedAt?: Date
+  lastCheckpoint?: string
+  metadata?: Record<string, string>
+  createdAt: Date
+  updatedAt: Date
+}
+
+export interface VolumeCheckpoint {
+  id: string
+  volumeId: string
+  name: string
+  createdAt: Date
+}
+
+export interface VolumeFileEntry {
+  path: string
+  isDir: boolean
+  size: number
+  modTime?: Date
 }
 
 export interface Size {
@@ -92,6 +175,10 @@ export interface SandboxInfo {
   endReason?: EndReason
   estCostUsd?: number
   sizing?: Sizing
+  mounts?: SandboxMount[]
+  computeGeneration?: number
+  failoverCount?: number
+  portability?: PortabilityPolicy
 }
 
 export interface RoutingCandidate {
@@ -111,17 +198,33 @@ export interface RoutingAttempt {
   error?: string
 }
 
-export interface RoutingInfo {
+export interface RoutingSummary {
   decisionId: string
   strategy: RoutingStrategy
-  provider: string
   explored: boolean
   candidates: RoutingCandidate[]
   attempts: RoutingAttempt[]
   routerOverheadMs: number
+}
+
+export interface RoutingInfo extends RoutingSummary {
+  provider: string
   cold: boolean
   region?: string
   sizing?: Sizing
+}
+
+export interface MigrateSandboxResult {
+  sandbox: SandboxInfo
+  routing: RoutingSummary
+  previousProvider: string
+  computeGeneration: number
+}
+
+export interface RecoverSandboxResult {
+  sandbox: SandboxInfo
+  routing: RoutingSummary
+  volumeDirty: boolean
 }
 
 export interface ExecResult {
@@ -131,6 +234,23 @@ export interface ExecResult {
   durationMs: number
   stdoutTruncated: boolean
   stderrTruncated: boolean
+  provider?: string
+  computeGeneration?: number
+  recovered?: boolean
+}
+
+export interface ExecMigratedEvent {
+  previousProvider: string
+  provider: string
+  computeGeneration: number
+}
+
+export interface ExecRetryEvent {
+  reason: string
+  previousProvider: string
+  provider: string
+  computeGeneration: number
+  checkpointRestored: boolean
 }
 
 export interface Capabilities {
@@ -146,6 +266,8 @@ export interface Capabilities {
   maxTimeoutS: number
   egressNone: boolean
   hostIsolated: boolean
+  volumeBackends?: string[]
+  outOfVmVolumeBackends?: string[]
 }
 
 export interface LatencySummary {

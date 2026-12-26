@@ -6,7 +6,7 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!!**/dist", "!!src/generated", "!!**/*.md"]
+    "includes": ["**", "!!**/dist", "!!src/generated", "!!spec/openapi.yaml", "!!**/*.md"]
   },
   "formatter": {
     "enabled": true,
