@@ -199,13 +199,17 @@ describe('Druido client', () => {
       if (req.path === '/v1/sandboxes') return sendJson(res, 201, createPayload())
       if (req.path === '/v1/sandboxes/sbx_ts123/exec') {
         seenBodies.push(req.json())
-        return sendJson(res, 200, {
-          stdout: 'partial\n',
-          stderr: 'bad\n',
-          exit_code: 3,
-          duration_ms: 15,
-          stdout_truncated: true,
-        })
+        res.writeHead(200, { 'Content-Type': 'application/json', 'X-Request-Id': 'req_exec' })
+        res.end(
+          JSON.stringify({
+            stdout: 'partial\n',
+            stderr: 'bad\n',
+            exit_code: 3,
+            duration_ms: 15,
+            stdout_truncated: true,
+          }),
+        )
+        return
       }
       res.writeHead(404).end()
     })
@@ -236,11 +240,12 @@ describe('Druido client', () => {
     expect(err).toBeInstanceOf(CommandExitError)
     expect(err.exitCode).toBe(3)
     expect(err.stdoutTruncated).toBe(true)
+    expect(err.requestId).toBe('req_exec')
     expect(seenBodies[1].timeout_ms).toBe(86_400_000)
   })
 
   it('streams SSE exec, propagates callback errors unwrapped, and maps SSE errors', async () => {
-    let mode: 'ok' | 'err' | 'trunc' = 'ok'
+    let mode: 'ok' | 'nonzero' | 'err' | 'trunc' = 'ok'
     const srv = await startMockServer((req, res) => {
       if (req.path === '/v1/sandboxes') return sendJson(res, 201, createPayload())
       if (req.path === '/v1/sandboxes/sbx_ts123/exec') {
@@ -252,6 +257,9 @@ describe('Druido client', () => {
           res.write('event: stderr\ndata: {"data":"warn\\n"}\n\n')
           res.write('event: stdout\ndata: {"data":"world\\n"}\n\n')
           res.write('event: exit\ndata: {"exit_code":0,"duration_ms":21.5}\n\n')
+        } else if (mode === 'nonzero') {
+          res.write('event: stderr\ndata: {"data":"failed\\n"}\n\n')
+          res.write('event: exit\ndata: {"exit_code":4,"duration_ms":9.5}\n\n')
         } else if (mode === 'err') {
           res.write(
             'event: error\ndata: {"error":{"code":"command_timeout","message":"timed out","class":"user_error"}}\n\n',
@@ -280,6 +288,14 @@ describe('Druido client', () => {
     expect(res.stdout).toBe('hello world\n')
     expect(res.stderr).toBe('warn\n')
 
+    mode = 'nonzero'
+    const sseExitErr = await sb.exec('exit 4', { onStderr: () => {}, check: true }).catch((e) => e)
+    expect(sseExitErr).toBeInstanceOf(CommandExitError)
+    expect(sseExitErr.exitCode).toBe(4)
+    expect(sseExitErr.stderr).toBe('failed\n')
+    expect(sseExitErr.requestId).toBe('req_sse')
+
+    mode = 'ok'
     class BoomError extends Error {}
     await expect(
       sb.exec('echo hi', {
@@ -410,9 +426,6 @@ describe('Druido client', () => {
           cold_warm: [],
           strategies: [],
         })
-      }
-      if (req.path === '/v1/sandboxes/sbx_1/exec') {
-        return sendJson(res, 409, { error: { code: 'conflict', message: 'stopped', class: 'user_error' } })
       }
       res.writeHead(404).end()
     })

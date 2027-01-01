@@ -25,7 +25,6 @@ export {
   SandboxNotFoundError,
   StreamError,
   VolumeAttachedError,
-  VolumeDirtyError,
   VolumeNotFoundError,
 } from './errors.js'
 export type { FileOptions, UploadData } from './files.js'

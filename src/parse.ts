@@ -56,9 +56,9 @@ import type {
   VolumeInfo,
 } from './types.js'
 
-export const MAX_EXEC_TIMEOUT_S = 24 * 60 * 60
-export const NO_LIMIT_EXEC_TIMEOUT_MS = MAX_EXEC_TIMEOUT_S * 1000
-export const MAX_WINDOW_S = 31_622_400
+const MAX_EXEC_TIMEOUT_S = 24 * 60 * 60
+const NO_LIMIT_EXEC_TIMEOUT_MS = MAX_EXEC_TIMEOUT_S * 1000
+const MAX_WINDOW_S = 31_622_400
 
 const VALID_STRATEGIES = new Set(['priority', 'cheapest', 'fastest', 'reliable'])
 const VALID_SIZE_FITS = new Set(['demote', 'strict', 'off'])
@@ -185,7 +185,7 @@ export function formatRfc3339(value: Date | string): string {
   return value instanceof Date ? value.toISOString() : value
 }
 
-export function toSizing(z: ApiSizing): Sizing {
+function toSizing(z: ApiSizing): Sizing {
   const requested: RequestedSize = {}
   if (z.requested?.cpu !== undefined) requested.cpu = z.requested.cpu
   if (z.requested?.memory_mb !== undefined) requested.memoryMb = z.requested.memory_mb
@@ -197,7 +197,7 @@ export function toSizing(z: ApiSizing): Sizing {
   }
 }
 
-export function toCandidateSizing(z: ApiCandidateSizing): CandidateSizing {
+function toCandidateSizing(z: ApiCandidateSizing): CandidateSizing {
   return {
     effective: { cpu: z.effective.cpu, memoryMb: z.effective.memory_mb },
     source: z.source,
@@ -255,7 +255,7 @@ export function toSandboxInfo(sb: ApiSandbox): SandboxInfo {
   return info
 }
 
-export function toRoutingSummary(r: ApiRoutingSummary): RoutingSummary {
+function toRoutingSummary(r: ApiRoutingSummary): RoutingSummary {
   return {
     decisionId: r.decision_id,
     strategy: r.strategy,
@@ -360,7 +360,7 @@ export function toExecResult(r: ApiExecResult): ExecResult {
   return out
 }
 
-export function toLatencySummary(l: ApiLatencySummary): LatencySummary {
+function toLatencySummary(l: ApiLatencySummary): LatencySummary {
   return {
     count: l.count,
     mean: l.mean,
@@ -370,7 +370,7 @@ export function toLatencySummary(l: ApiLatencySummary): LatencySummary {
   }
 }
 
-export function toCapabilities(c: ApiCapabilities): Capabilities {
+function toCapabilities(c: ApiCapabilities): Capabilities {
   const out: Capabilities = {
     streamingExec: c.streaming_exec,
     execEnv: c.exec_env,
