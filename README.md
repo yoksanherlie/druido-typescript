@@ -145,7 +145,6 @@ Every error thrown by the SDK inherits from `DruidoError` (except caller-trigger
   - `VolumeNotFoundError` (`volume_not_found`)
 - `ConflictError` (`conflict` / 409)
   - `VolumeAttachedError` (`volume_attached`)
-  - `VolumeDirtyError` (`volume_dirty`)
   - `ComputeLostRecoveredError` (`compute_lost_recovered`, carries parsed `recovery` details)
 - `DruidoTimeoutError` (`timeout`, `request_timeout` / 504)
   - `CommandTimeoutError` (`command_timeout` — command exceeded its `timeout`)

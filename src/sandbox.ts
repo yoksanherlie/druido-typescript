@@ -193,27 +193,44 @@ export class Sandbox {
     const deadlineS = baseReqS === 0 || timeoutS === 0 ? 0 : commandMs / 1000 + baseReqS
 
     const streaming = Boolean(opts.onStdout || opts.onStderr || opts.onMigrated || opts.onRetry)
-    const result = streaming
+    const { result, requestId } = streaming
       ? await this.execStreaming(body, deadlineS, opts)
-      : toExecResult(
-          await this.http.json<ApiExecResult>({
-            method: 'POST',
-            path: `${this.endpoint()}/exec`,
-            json: body,
-            timeoutS: deadlineS,
-            signal: opts.signal,
-            retry: false,
-          }),
-        )
+      : await this.execBuffered(body, deadlineS, opts)
 
     this.syncIncarnation(result.provider, undefined, result.computeGeneration)
     if (opts.check && result.exitCode !== 0) {
-      throw new CommandExitError(result)
+      throw new CommandExitError(result, { requestId })
     }
     return result
   }
 
-  private async execStreaming(body: ApiExecRequest, deadlineS: number, opts: ExecOptions): Promise<ExecResult> {
+  private async execBuffered(
+    body: ApiExecRequest,
+    deadlineS: number,
+    opts: ExecOptions,
+  ): Promise<{ result: ExecResult; requestId?: string }> {
+    const r = await this.http.open({
+      method: 'POST',
+      path: `${this.endpoint()}/exec`,
+      json: body,
+      timeoutS: deadlineS,
+      signal: opts.signal,
+      retry: false,
+    })
+    try {
+      return { result: toExecResult((await r.response.json()) as ApiExecResult), requestId: r.requestId }
+    } catch (err) {
+      throw r.translate(err)
+    } finally {
+      r.close()
+    }
+  }
+
+  private async execStreaming(
+    body: ApiExecRequest,
+    deadlineS: number,
+    opts: ExecOptions,
+  ): Promise<{ result: ExecResult; requestId?: string }> {
     const r = await this.http.open({
       method: 'POST',
       path: `${this.endpoint()}/exec`,
@@ -223,14 +240,14 @@ export class Sandbox {
       signal: opts.signal,
       retry: false,
     })
-    const requestId = r.response.headers.get('x-request-id') ?? undefined
+    const { requestId } = r
     try {
       const contentType = r.response.headers.get('content-type') ?? ''
       if (!contentType.includes('text/event-stream')) {
         const res = toExecResult((await r.response.json()) as ApiExecResult)
         if (res.stdout) await invokeCallback(opts.onStdout, res.stdout)
         if (res.stderr) await invokeCallback(opts.onStderr, res.stderr)
-        return res
+        return { result: res, requestId }
       }
       if (!r.response.body) throw new StreamError('empty response body', { code: 'stream_error', requestId })
 
@@ -277,15 +294,18 @@ export class Sandbox {
           }
           case 'exit': {
             const exit = parseExitEvent(ev.data, requestId)
-            return toExecResult({
-              stdout,
-              stderr,
-              exit_code: exit.exit_code,
-              duration_ms: exit.duration_ms,
-              provider: exit.provider,
-              compute_generation: exit.compute_generation,
-              recovered: exit.recovered,
-            })
+            return {
+              result: toExecResult({
+                stdout,
+                stderr,
+                exit_code: exit.exit_code,
+                duration_ms: exit.duration_ms,
+                provider: exit.provider,
+                compute_generation: exit.compute_generation,
+                recovered: exit.recovered,
+              }),
+              requestId,
+            }
           }
           case 'error':
             throw errorFromEnvelope(parseErrorEvent(ev.data, requestId), { requestId })

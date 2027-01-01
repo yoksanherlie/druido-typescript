@@ -16,7 +16,6 @@ import {
   SandboxFileNotFoundError,
   SandboxNotFoundError,
   VolumeAttachedError,
-  VolumeDirtyError,
   VolumeNotFoundError,
 } from '../../src/errors.js'
 import type { ExecResult, ServerErrorCode } from '../../src/types.js'
@@ -32,7 +31,6 @@ describe('errorFromEnvelope', () => {
     ['volume_not_found', VolumeNotFoundError],
     ['conflict', ConflictError],
     ['volume_attached', VolumeAttachedError],
-    ['volume_dirty', VolumeDirtyError],
     ['compute_lost_recovered', ComputeLostRecoveredError],
     ['timeout', DruidoTimeoutError],
     ['command_timeout', CommandTimeoutError],

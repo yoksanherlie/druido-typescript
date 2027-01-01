@@ -20,8 +20,8 @@ export class SSEParser {
   private dataLines: string[] = []
   private hasData = false
 
-  push(chunk: Uint8Array | string): SSEEvent[] {
-    let text = typeof chunk === 'string' ? chunk : this.decoder.decode(chunk, { stream: true })
+  push(chunk: Uint8Array): SSEEvent[] {
+    let text = this.decoder.decode(chunk, { stream: true })
     if (this.first && text.length > 0) {
       if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
       this.first = false
@@ -32,10 +32,7 @@ export class SSEParser {
   end(): SSEEvent[] {
     const rest = this.decoder.decode()
     const out = rest ? this.consume(rest) : []
-    if (this.buf.length > 0) {
-      this.processLine(this.buf)
-      this.buf = ''
-    }
+    this.buf = ''
     return out
   }
 

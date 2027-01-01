@@ -54,9 +54,6 @@ export class ConflictError extends DruidoError {}
 /** Volume is still attached to a running sandbox (`volume_attached`). */
 export class VolumeAttachedError extends ConflictError {}
 
-/** Volume requires explicit sync or checkpoint recovery before use (`volume_dirty`). */
-export class VolumeDirtyError extends ConflictError {}
-
 /**
  * Compute died mid-exec and was automatically fenced and replaced
  * (`compute_lost_recovered`, HTTP 409). The command was not replayed.
@@ -137,7 +134,6 @@ const BY_CODE_RECORD: Record<ServerErrorCode, typeof DruidoError | undefined> = 
   volume_not_found: VolumeNotFoundError,
   conflict: ConflictError,
   volume_attached: VolumeAttachedError,
-  volume_dirty: VolumeDirtyError,
   compute_lost_recovered: ComputeLostRecoveredError,
   timeout: DruidoTimeoutError,
   command_timeout: CommandTimeoutError,

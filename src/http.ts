@@ -23,6 +23,7 @@ export interface RequestSpec {
 
 export interface OpenResponse {
   response: Response
+  requestId?: string
   translate(err: unknown): unknown
   stopTimer(): void
   close(): void
@@ -73,7 +74,6 @@ class CallContext {
       })
     }
     if (this.userSignal?.aborted) return this.userSignal.reason ?? abortError()
-    if (this.aborted) return abortError()
     return new APIConnectionError(`network error: ${errMessage(err)}`, { code: 'network_error', cause: err })
   }
 
@@ -118,7 +118,7 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
 export class HttpClient {
   constructor(readonly config: ResolvedConfig) {}
 
-  url(path: string, query?: RequestSpec['query']): string {
+  private url(path: string, query?: RequestSpec['query']): string {
     let u = this.config.baseUrl + path
     if (query) {
       const qs = new URLSearchParams()
@@ -170,6 +170,7 @@ export class HttpClient {
       if (!response.ok) throw await this.errorFrom(response)
       return {
         response,
+        requestId: response.headers.get(REQUEST_ID_HEADER) ?? undefined,
         translate: (e) => ctx.translate(e),
         stopTimer: () => ctx.stopTimer(),
         close: () => ctx.close(),

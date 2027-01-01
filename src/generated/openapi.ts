@@ -466,7 +466,7 @@ export interface components {
                  * @description Stable machine-readable reason.
                  * @enum {string}
                  */
-                code: "not_found" | "sandbox_not_found" | "invalid_argument" | "unauthorized" | "conflict" | "unsupported" | "timeout" | "command_timeout" | "template_unavailable" | "provider_error" | "no_candidates" | "volume_not_found" | "volume_attached" | "volume_dirty" | "compute_lost_recovered" | "mount_failed" | "internal" | "canceled";
+                code: "not_found" | "sandbox_not_found" | "invalid_argument" | "unauthorized" | "conflict" | "unsupported" | "timeout" | "command_timeout" | "template_unavailable" | "provider_error" | "no_candidates" | "volume_not_found" | "volume_attached" | "compute_lost_recovered" | "mount_failed" | "internal" | "canceled";
                 message: string;
                 class: components["schemas"]["ErrorClass"];
                 recovery?: components["schemas"]["RecoveryDetails"];
@@ -973,7 +973,7 @@ export interface components {
             warnings?: string[];
         };
         /** @enum {string} */
-        OpType: "create" | "exec" | "read_file" | "write_file" | "set_timeout" | "status" | "destroy" | "volume_create" | "volume_delete" | "volume_mount" | "volume_sync" | "sandbox_migrate" | "sandbox_failover";
+        OpType: "create" | "exec" | "read_file" | "write_file" | "set_timeout" | "status" | "destroy" | "volume_create" | "volume_delete" | "volume_sync" | "sandbox_migrate" | "sandbox_failover";
         /** @enum {string} */
         VolumeState: "creating" | "ready" | "deleting" | "deleted";
         Volume: {

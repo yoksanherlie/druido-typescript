@@ -2,12 +2,16 @@ import { describe, expect, it } from 'vitest'
 import { SSEParser } from '../../src/sse.js'
 
 describe('SSEParser', () => {
+  const encode = (s: string) => new TextEncoder().encode(s)
+
   it('parses events and ignores comments', () => {
     const p = new SSEParser()
     const events = p.push(
-      ': keepalive\n' +
-        'event: stdout\ndata: {"data":"hello\\n"}\n\n' +
-        'event: exit\ndata: {"exit_code":0,"duration_ms":12.5}\n\n',
+      encode(
+        ': keepalive\n' +
+          'event: stdout\ndata: {"data":"hello\\n"}\n\n' +
+          'event: exit\ndata: {"exit_code":0,"duration_ms":12.5}\n\n',
+      ),
     )
     expect(events).toEqual([
       { event: 'stdout', data: '{"data":"hello\\n"}' },
@@ -17,9 +21,7 @@ describe('SSEParser', () => {
   })
 
   it('handles multi-byte UTF-8 and CRLF split across single-byte chunks', () => {
-    const raw = new TextEncoder().encode(
-      '\ufeffevent: stdout\r\ndata: {"data":"héllo 👋"}\r\n\r\ndata: line1\rdata: line2\r\r',
-    )
+    const raw = encode('\ufeffevent: stdout\r\ndata: {"data":"héllo 👋"}\r\n\r\ndata: line1\rdata: line2\r\r')
     const p = new SSEParser()
     const events = []
     for (let i = 0; i < raw.length; i++) {
@@ -34,7 +36,7 @@ describe('SSEParser', () => {
 
   it('discards unterminated trailing events on EOF', () => {
     const p = new SSEParser()
-    expect(p.push('event: stdout\ndata: {"data":"partial"}\n')).toEqual([])
+    expect(p.push(encode('event: stdout\ndata: {"data":"partial"}\n'))).toEqual([])
     expect(p.end()).toEqual([])
   })
 })
